@@ -1,0 +1,31 @@
+services:
+  - type: web
+    name: slaysphere-mail-backend
+    runtime: node
+    plan: starter            # persistent disk ke liye paid plan zaroori hai (free plan par disk nahi milti)
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /api/health
+    disk:
+      name: slaysphere-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: NODE_ENV
+        value: production
+      - key: SLAYSPHERE_DATA_DIR
+        value: /var/data
+      - key: GEMINI_MODEL
+        value: gemini-3.8-flash
+      - key: CORS_ALLOWED_ORIGINS
+        value: https://slaymailer.wasmer.app
+      - key: APP_URL
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: SLAYSPHERE_SECRET
+        sync: false
+      - key: SLAYSPHERE_PASSCODE
+        sync: false
