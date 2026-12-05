@@ -38,6 +38,7 @@ import {
   type AiProviderId,
 } from './ai.ts';
 import { startBackgroundWorkers } from './worker.ts';
+import { seedAccountsFromEnv } from './seed.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const SESSION_COOKIE = 'slaysphere_session';
@@ -268,6 +269,7 @@ async function startServer() {
   } else {
     try {
       initDatabase();
+      seedAccountsFromEnv();
       dbStarted = true;
     } catch (err) {
       startupError = err instanceof Error ? err.message : 'Failed to initialize database';
