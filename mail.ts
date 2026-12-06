@@ -38,36 +38,81 @@ export interface MailAccountInput {
   skip_cert_check: boolean;
 }
 
+export function isConnectionLevelError(err: unknown): boolean {
+  const e = err as { code?: string; message?: string };
+  const raw = `${e?.code || ''} ${e?.message || ''}`.toUpperCase();
+  return /ETIMEDOUT|ECONNREFUSED|ECONNECTION|ENETUNREACH|EHOSTUNREACH|ESOCKET|TIMEOUT|ECONNRESET/.test(raw);
+}
+
 export function formatMailError(err: unknown, stage: 'IMAP' | 'SMTP'): string {
-  const e = err as { code?: string; responseCode?: number; response?: string; message?: string; authenticationFailed?: boolean };
-  const raw = `${e?.code || ''} ${e?.response || ''} ${e?.message || ''}`.trim();
+  const e = err as { code?: string; responseCode?: number; response?: string; message?: string; authenticationFailed?: boolean; responseText?: string };
+  const raw = `${e?.code || ''} ${e?.response || ''} ${e?.responseText || ''} ${e?.message || ''}`.trim();
   const upper = raw.toUpperCase();
 
-  if (
-    upper.includes('CERT') ||
-    upper.includes('SELF_SIGNED') ||
-    upper.includes('UNABLE_TO_VERIFY') ||
-    upper.includes('ALTNAME')
-  ) {
-    return `${stage} certificate check failed (${e?.code || 'TLS'}). Enable "Skip certificate check" on this account if your server uses a mismatched or self-signed certificate.`;
+  if (upper.includes('CERT') || upper.includes('SELF_SIGNED') || upper.includes('UNABLE_TO_VERIFY') || upper.includes('ALTNAME')) {
+    return `${stage} certificate check failed (${e?.code || 'TLS'}). Turn on "Skip certificate check" for this account if the server uses a mismatched or self-signed certificate.`;
   }
-  if (
-    e?.authenticationFailed ||
-    e?.responseCode === 535 ||
-    upper.includes('AUTHENTICATIONFAILED') ||
-    upper.includes('INVALID CREDENTIALS') ||
-    upper.includes('EAUTH') ||
-    upper.includes('AUTH') && upper.includes('FAIL')
-  ) {
-    return `${stage} login failed: incorrect username or password / Google App Password.`;
+  if (upper.includes('APPLICATION-SPECIFIC PASSWORD') || upper.includes('APP PASSWORD') || upper.includes('WEBALERT') || upper.includes('534-5.7.9')) {
+    return `${stage} login failed: Gmail needs a 16-character App Password, not your normal password. Turn on 2-Step Verification, then create one at myaccount.google.com/apppasswords.`;
+  }
+  if (upper.includes('IMAP ACCESS') && upper.includes('DISABLED')) {
+    return `${stage} is switched off for this mailbox. In Gmail: Settings > Forwarding and POP/IMAP > enable IMAP.`;
+  }
+  if (e?.authenticationFailed || e?.responseCode === 535 || upper.includes('AUTHENTICATIONFAILED') || upper.includes('INVALID CREDENTIALS') || upper.includes('EAUTH') || (upper.includes('AUTH') && upper.includes('FAIL'))) {
+    return `${stage} login failed: wrong email/username or password. For Gmail use an App Password (myaccount.google.com/apppasswords). For custom domains the username is usually the full email address.`;
   }
   if (upper.includes('ENOTFOUND') || upper.includes('EAI_AGAIN')) {
-    return `${stage} host not found: check the server hostname.`;
+    return `${stage} host not found: check the server name for typos (for Gmail: imap.gmail.com / smtp.gmail.com).`;
   }
-  if (upper.includes('ECONNREFUSED') || upper.includes('ETIMEDOUT') || upper.includes('TIMEOUT')) {
-    return `${stage} connection timed out or was refused. Verify host, port, and SSL/STARTTLS setting.`;
+  if (upper.includes('ENETUNREACH') || upper.includes('EHOSTUNREACH')) {
+    return `${stage} network unreachable. Your hosting provider is probably blocking this port (Render free web services block SMTP ports 25/465/587). Use a paid instance, or set BREVO_API_KEY on the backend to send over HTTPS instead.`;
+  }
+  if (upper.includes('ECONNREFUSED') || upper.includes('ETIMEDOUT') || upper.includes('TIMEOUT') || upper.includes('ECONNECTION') || upper.includes('ESOCKET')) {
+    return stage === 'SMTP'
+      ? 'SMTP connection timed out or was blocked. If the backend runs on Render free tier, SMTP ports (465/587) are blocked: upgrade the instance, or set BREVO_API_KEY on the backend to send over HTTPS. Otherwise re-check host, port and SSL/STARTTLS.'
+      : 'IMAP connection timed out or was refused. Re-check host, port (usually 993) and SSL setting.';
   }
   return `${stage} error: ${e?.message || 'Unknown connection error'}`;
+}
+
+/** HTTPS fallback sender (Brevo). Used when SMTP ports are blocked by the host and BREVO_API_KEY is set. */
+export function hasHttpRelay(): boolean {
+  return Boolean(process.env.BREVO_API_KEY?.trim());
+}
+
+async function sendViaBrevo(from: { email: string; name?: string }, options: { to: string; cc?: string; subject: string; text: string; html?: string; inReplyTo?: string; references?: string; headers?: Record<string, string> }): Promise<{ messageId: string }> {
+  const split = (v?: string) => (v || '').split(/[,;]/).map((x) => x.trim()).filter(Boolean).map((email) => ({ email }));
+  const headers: Record<string, string> = { ...(options.headers || {}) };
+  if (options.inReplyTo) headers['In-Reply-To'] = options.inReplyTo;
+  if (options.references) headers['References'] = options.references;
+  const res = await fetch('https://api.brevo.com/v3/smtp/email', {
+    method: 'POST',
+    headers: { 'api-key': process.env.BREVO_API_KEY!.trim(), 'content-type': 'application/json', accept: 'application/json' },
+    body: JSON.stringify({
+      sender: { email: from.email, name: from.name || undefined },
+      to: split(options.to),
+      ...(options.cc ? { cc: split(options.cc) } : {}),
+      subject: options.subject,
+      textContent: options.text,
+      ...(options.html ? { htmlContent: options.html } : {}),
+      replyTo: { email: from.email },
+      ...(Object.keys(headers).length ? { headers } : {}),
+    }),
+    signal: AbortSignal.timeout(20000),
+  }).catch(() => {
+    throw new Error('HTTPS relay (Brevo) could not be reached from this server. Check BREVO_API_KEY and internet access.');
+  });
+  const body = (await res.json().catch(() => ({}))) as { messageId?: string; message?: string };
+  if (!res.ok) {
+    throw new Error(`HTTPS relay (Brevo) refused the email: ${body.message || res.status}. The sender address must be verified in Brevo (Senders & IP).`);
+  }
+  return { messageId: body.messageId || '' };
+}
+
+function cleanPassword(acct: MailAccountInput): string {
+  const host = `${acct.imap_host} ${acct.smtp_host}`.toLowerCase();
+  // Google shows App Passwords as 4 groups separated by spaces; strip them.
+  return /gmail|googlemail/.test(host) ? acct.password.replace(/\s+/g, '') : acct.password;
 }
 
 function createImapClient(acct: MailAccountInput) {
@@ -78,7 +123,7 @@ function createImapClient(acct: MailAccountInput) {
     secure: sec === 'ssl',
     auth: {
       user: (acct.username || acct.email).trim(),
-      pass: acct.password,
+      pass: cleanPassword(acct),
     },
     tls: {
       rejectUnauthorized: sec === 'none' ? false : !acct.skip_cert_check,
@@ -100,7 +145,7 @@ function createSmtpTransport(acct: MailAccountInput) {
     ignoreTLS: sec === 'none',
     auth: {
       user: (acct.username || acct.email).trim(),
-      pass: acct.password,
+      pass: cleanPassword(acct),
     },
     tls: {
       rejectUnauthorized: sec === 'none' ? false : !acct.skip_cert_check,
@@ -159,7 +204,11 @@ export async function testAccountConnection(acct: MailAccountInput): Promise<{
     await transport.verify();
     smtpOk = true;
   } catch (err) {
-    smtpError = formatMailError(err, 'SMTP');
+    if (isConnectionLevelError(err) && hasHttpRelay()) {
+      smtpOk = true; // SMTP blocked by host, but sending works through the HTTPS relay
+    } else {
+      smtpError = formatMailError(err, 'SMTP');
+    }
   } finally {
     transport.close();
   }
@@ -519,6 +568,9 @@ export async function sendMailForAccount(
     });
     return { messageId: info.messageId || '' };
   } catch (err) {
+    if (isConnectionLevelError(err) && hasHttpRelay()) {
+      return await sendViaBrevo({ email: row.email, name: row.display_name || undefined }, options);
+    }
     throw new Error(formatMailError(err, 'SMTP'));
   } finally {
     transport.close();

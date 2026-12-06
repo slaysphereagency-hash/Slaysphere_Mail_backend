@@ -19,3 +19,7 @@ git push -u origin main      # repo PRIVATE rakho
    Disk ke liye Starter plan chahiye; free plan par sirf test ke liye chalega.
 4. Deploy ke baad `https://<naam>.onrender.com/api/health` kholo, `{"ok":true}` aana chahiye.
 5. `APP_URL` ko asli Render URL aur `CORS_ALLOWED_ORIGINS` ko asli Wasmer URL se badal ke redeploy karo.
+
+## Mail kaam na kare to
+- Gmail: normal password nahi, **App Password** chahiye (myaccount.google.com/apppasswords) aur Gmail me IMAP enable hona chahiye.
+- Render **free** web service par SMTP ports (25/465/587) block hote hain, isliye mail send fail hoga. Fix: Starter plan, ya `.env` me `BREVO_API_KEY` daalo (free Brevo account, sender email Brevo me verify karna hoga).
